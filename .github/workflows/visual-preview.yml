@@ -1,0 +1,59 @@
+name: Isolated production visual preview
+on:
+  push:
+    branches: [tms-pro-batch2b1-assignments]
+    paths:
+      - tests/dispatch/visual-preview.spec.ts
+      - .github/workflows/visual-preview.yml
+permissions:
+  contents: read
+jobs:
+  visual:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      NEXT_TELEMETRY_DISABLED: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.22.3'
+      - run: npm ci
+      - name: Check visual test and production build
+        run: |
+          npx eslint tests/dispatch/visual-preview.spec.ts
+          npm run typecheck
+          npm run build
+      - run: npx playwright install chromium --with-deps
+      - name: Capture isolated synthetic desktop and mobile interface
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx supabase start -x studio,imgproxy,storage-api,realtime,edge-runtime,logflare,vector,supavisor > "$RUNNER_TEMP/supabase-start.log" 2>&1 || { echo "Disposable Supabase failed to start"; exit 1; }
+          status="$(npx supabase status -o json)"
+          export SUPABASE_URL=http://127.0.0.1:54321
+          export SUPABASE_PUBLISHABLE_KEY="$(jq -er '.PUBLISHABLE_KEY // .ANON_KEY' <<< "$status")"
+          export TMS_TEST_SUPABASE_SERVICE_KEY="$(jq -er '.SERVICE_ROLE_KEY // .SECRET_KEY' <<< "$status")"
+          echo "::add-mask::$SUPABASE_PUBLISHABLE_KEY"
+          echo "::add-mask::$TMS_TEST_SUPABASE_SERVICE_KEY"
+          db_url="$(jq -er '.DB_URL' <<< "$status")"
+          echo "::add-mask::$db_url"
+          case "$db_url" in postgres*://*@127.0.0.1:54322/*) ;; *) echo "Expected disposable loopback database"; exit 1 ;; esac
+          export TMS_VISUAL_DISPOSABLE=1
+          npx playwright test tests/dispatch/visual-preview.spec.ts
+      - name: Downloadable screenshots and computed styling evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tms-production-desktop-mobile-preview
+          path: visual-evidence/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Destroy disposable runner database
+        if: always()
+        run: |
+          if [ -x node_modules/.bin/supabase ]; then
+            node_modules/.bin/supabase stop --no-backup
+          fi
