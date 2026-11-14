@@ -5,9 +5,28 @@ on:
 permissions:
   contents: read
 jobs:
+  change_gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      visual_only: ${{ steps.classify.outputs.visual_only }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.22.3'
+      - name: Test fail-closed change classification
+        run: node --test tests/ci/verification-gate.test.mjs
+      - name: Verify complete pushed change range
+        id: classify
+        run: node scripts/ci/verification-gate.mjs
   verification:
-    # Explicit visual-only commits run the isolated screenshot workflow instead.
-    if: ${{ !contains(github.event.head_commit.message, '[visual-only]') }}
+    needs: change_gate
+    # Missing output, failed validation and ambiguous comparisons run regressions.
+    if: ${{ always() && (needs.change_gate.result != 'success' || needs.change_gate.outputs.visual_only != 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
